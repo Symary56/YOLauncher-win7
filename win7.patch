@@ -1,5 +1,5 @@
 diff --git a/tools/yo2emu/paquete/empaquetar.py b/tools/yo2emu/paquete/empaquetar.py
-index 111f8de..1159044 100644
+index 111f8de..d4a5d32 100644
 --- a/tools/yo2emu/paquete/empaquetar.py
 +++ b/tools/yo2emu/paquete/empaquetar.py
 @@ -82,10 +82,10 @@ def _principal():
@@ -17,3 +17,11 @@ index 111f8de..1159044 100644
  
  # Lista BLANCA del servidor (rutas relativas a tools/yo2emu, «*» solo dentro de un segmento). Por qué cada una: la traza
  # del 11-10 (gancho de auditoría en fake_client npc/pvp/pvpcarta/dpcoste/salas) + yo2srv/arranque.py + RUTAS.md.
+@@ -133,6 +133,7 @@ REGLAS_LOCAL = os.path.join(AQUI, "empaquetar.local.json")
+ # Coincidencias del escaneo revisadas a mano y aceptadas (fichero relativo a la raíz del árbol, texto exacto): valores
+ # inventados de las autopruebas de research/lobby (nunca se ejecutan en el paquete).
+ ESCANEO_OK = {
++    ("server/yo2emu/run.py", "192.0.2.10"),   # reserved documentation address (RFC 5737)
+     ("server/yo2emu/research/lobby/proposal.py", "10.0.0.5"),
+     ("server/yo2emu/research/lobby/proposal.py", "1.1.1.1"),
+ }
