@@ -1,1 +1,157 @@
+name: Build Windows 7 package
 
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_COMMIT: df68c20
+  GO_TAG: v1.27.5-1
+  PY_VER: 3.12.16
+  NODE_TAG: v22.23.3
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Get the patch
+        uses: actions/checkout@v4
+        with:
+          path: patch
+
+      - name: Get the launcher source
+        uses: actions/checkout@v4
+        with:
+          repository: setokaiba666/YOLaucher
+          path: src
+          fetch-depth: 0
+
+      - name: Apply the patch
+        shell: bash
+        run: |
+          cd src
+          git checkout "$UPSTREAM_COMMIT"
+          git apply --ignore-whitespace ../patch/win7.patch
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: src/package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Go for Windows 7
+        shell: pwsh
+        run: |
+          gh release download $env:GO_TAG -R thongtech/go-legacy-win7 -p "*windows*amd64*.zip" -D godl
+          if ($LASTEXITCODE) { throw "Go download failed" }
+          Expand-Archive (Get-ChildItem godl\*.zip | Select-Object -First 1) gowin7
+          $go = Get-ChildItem gowin7 -Recurse -Filter go.exe | Where-Object { $_.Directory.Name -eq "bin" } | Select-Object -First 1
+          if (-not $go) { throw "go.exe not found" }
+          "GOROOT=$($go.Directory.Parent.FullName)" >> $env:GITHUB_ENV
+          "GOTOOLCHAIN=local" >> $env:GITHUB_ENV
+          $go.Directory.FullName >> $env:GITHUB_PATH
+
+      - name: Install Wails
+        shell: pwsh
+        run: |
+          go version
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.16.0
+          if ($LASTEXITCODE) { throw "wails install failed" }
+
+      - name: Download Frida and Tor
+        shell: powershell
+        working-directory: src/tools/yo2emu/launcher
+        run: powershell -ExecutionPolicy Bypass -File fetch_deps.ps1
+
+      - name: Build the game hook DLL
+        shell: powershell
+        working-directory: src/tools/yo2emu/launcher
+        run: |
+          C:\msys64\usr\bin\pacman.exe -Sy --noconfirm mingw-w64-i686-gcc
+          if ($LASTEXITCODE) { throw "compiler install failed" }
+          powershell -ExecutionPolicy Bypass -File juego\dll\build_dll.ps1 -Compilador C:\msys64\mingw32\bin\i686-w64-mingw32-gcc.exe
+          if ($LASTEXITCODE) { throw "DLL build failed" }
+
+      - name: Build the launcher
+        shell: powershell
+        working-directory: src/tools/yo2emu/launcher
+        run: |
+          powershell -ExecutionPolicy Bypass -File app\build.ps1 -Salida "$env:GITHUB_WORKSPACE\exe"
+          if ($LASTEXITCODE) { throw "launcher build failed" }
+
+      - name: Check the exe is marked for Windows 7
+        shell: bash
+        run: |
+          python - <<'PY'
+          import struct
+          d = open("exe/YO2OnlineLauncher.exe", "rb").read()
+          opt = struct.unpack_from("<I", d, 0x3C)[0] + 24
+          major, minor = struct.unpack_from("<HH", d, opt + 48)
+          print(f"minimum Windows: {major}.{minor}")
+          assert (major, minor) <= (6, 1), "exe will not start on Windows 7"
+          PY
+
+      - name: Get Python for Windows 7
+        shell: pwsh
+        run: |
+          $zip = "python-$($env:PY_VER)-embed-amd64.zip"
+          $dst = "src\tools\yo2emu\_descargas"
+          gh release download "v$($env:PY_VER)" -R adang1345/PythonVista -p $zip -D $dst
+          if ($LASTEXITCODE) { throw "Python download failed" }
+          "YO2_PY_ZIP=$zip" >> $env:GITHUB_ENV
+          "YO2_PY_SHA=$((Get-FileHash "$dst\$zip").Hash.ToLower())" >> $env:GITHUB_ENV
+
+      - name: Get Node for Windows 7
+        shell: pwsh
+        run: |
+          gh release download $env:NODE_TAG -R DeftKing/nodejs-win7 -D nodedl
+          if ($LASTEXITCODE) { throw "Node download failed" }
+          Get-ChildItem nodedl | ForEach-Object { Write-Host $_.Name }
+          Get-ChildItem nodedl -File | Where-Object { $_.Name -match "(x64|amd64).*\.(zip|7z)$" } |
+            ForEach-Object { 7z x $_.FullName "-onodedl\x" -y | Out-Null }
+          $node = Get-ChildItem nodedl -Recurse -Filter "node*.exe" |
+            Where-Object { $_.FullName -notmatch "x86|ia32|setup|install" } | Select-Object -First 1
+          if (-not $node) { throw "No x64 node.exe in this release: check the file list above" }
+          & $node.FullName -e "require('node:sqlite'); console.log(process.version, process.arch)"
+          if ($LASTEXITCODE) { throw "this node.exe has no node:sqlite" }
+
+          $name = "node-$($env:NODE_TAG)-win-x64"
+          New-Item -ItemType Directory -Force "nodepack\$name" | Out-Null
+          Copy-Item $node.FullName "nodepack\$name\node.exe"
+          $lic = Get-ChildItem nodedl -Recurse -Filter LICENSE | Select-Object -First 1
+          if ($lic) { Copy-Item $lic.FullName "nodepack\$name\LICENSE" }
+          else { Invoke-WebRequest "https://raw.githubusercontent.com/nodejs/node/$($env:NODE_TAG)/LICENSE" -OutFile "nodepack\$name\LICENSE" }
+          $out = "src\tools\yo2emu\_descargas\$name.zip"
+          Compress-Archive "nodepack\$name" $out
+          "YO2_NODE_ZIP=$name.zip" >> $env:GITHUB_ENV
+          "YO2_NODE_SHA=$((Get-FileHash $out).Hash.ToLower())" >> $env:GITHUB_ENV
+
+      - name: Get card data
+        shell: bash
+        working-directory: src
+        run: |
+          git clone https://github.com/ProjectIgnis/CardScripts.git _vendor/CardScripts
+          git -C _vendor/CardScripts checkout 37f270dc813a12d123707ae255f2bda7922999c4
+          curl -fL -o _vendor/cards.cdb https://raw.githubusercontent.com/ProjectIgnis/BabelCDB/master/cards.cdb
+          curl -fL -o _vendor/strings.conf https://raw.githubusercontent.com/ProjectIgnis/Distribution/master/config/strings.conf
+
+      - name: Build the package
+        shell: bash
+        working-directory: src
+        run: |
+          pnpm install --frozen-lockfile
+          python tools/yo2emu/paquete/empaquetar.py --lanzador "$GITHUB_WORKSPACE/exe/YO2OnlineLauncher.exe"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YO2OnlineLauncher-win7
+          path: src/tools/yo2emu/paquete/_build/YO2OnlineLauncher-*.zip
